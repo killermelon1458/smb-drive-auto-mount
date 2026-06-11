@@ -1,4 +1,4 @@
-# SMB Drive Mapper V3 Project Plan
+# SMB Drive Mapper Project Plan
 
 ## 1. Project Goal
 
@@ -6,12 +6,12 @@ The goal of this project is to provide a portable Windows SMB drive-mapping tool
 
 The intended use case is a Windows machine connecting to a Samba/SMB share hosted on a Linux server, possibly over a delayed network path such as Tailscale. The solution must handle the fact that the network or Tailscale may not be ready immediately after Windows login.
 
-The final project should have three main scripts:
+The final project should have three main scripts. Public filenames should not include release numbers; release numbers live in `VERSION`, `CHANGELOG.md`, and generated config metadata.
 
 ```text
-Install-SMB-Drive-v3.ps1
-AutoMount-SMB-Drive-v3.ps1
-Uninstall-SMB-Drive-v3.ps1
+Install-SMB-Drive.ps1
+AutoMount-SMB-Drive.ps1
+Uninstall-SMB-Drive.ps1
 ```
 
 The installer is the main user-facing script. It collects configuration, stores credentials, installs the automount script, creates the scheduled task, performs an initial mount, and verifies read/write access.
@@ -35,7 +35,7 @@ Drive letter
 SMB username
 SMB password
 Port
-Whether to persist/remount at login
+Whether to remount at login
 Retry timeout
 Retry interval
 Whether to test write access
@@ -118,7 +118,7 @@ Recommended installed layout:
 
 ```text
 %LOCALAPPDATA%\SMBDriveMapper\
-    AutoMount-SMB-Drive-v3.ps1
+    AutoMount-SMB-Drive.ps1
     config.json
     automount.log
     install.log
@@ -129,17 +129,19 @@ The repo/source folder may contain:
 
 ```text
 smb_installer\
-    Install-SMB-Drive-v3.ps1
-    AutoMount-SMB-Drive-v3.ps1
-    Uninstall-SMB-Drive-v3.ps1
+    Install-SMB-Drive.ps1
+    AutoMount-SMB-Drive.ps1
+    Uninstall-SMB-Drive.ps1
     PLAN.md
+    VERSION
+    CHANGELOG.md
     README.md
 ```
 
-The installer should copy `AutoMount-SMB-Drive-v3.ps1` into:
+The installer should copy `AutoMount-SMB-Drive.ps1` into:
 
 ```text
-%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive-v3.ps1
+%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive.ps1
 ```
 
 The scheduled task should run the installed copy, not the development/repo copy.
@@ -158,16 +160,18 @@ Example:
 
 ```json
 {
-  "Version": "3",
+  "ProjectName": "SMBDriveMapper",
+  "ProjectVersion": "0.1.0",
+  "ConfigSchemaVersion": 1,
   "Server": "10.31.1.142",
   "ShareName": "12TB",
   "DriveLetter": "Z:",
   "Port": 445,
   "MaxSeconds": 180,
   "IntervalSeconds": 2,
-  "Persistent": true,
+  "Persistent": false,
   "TaskName": "SMB AutoMount 12TB",
-  "InstalledScriptPath": "C:\\Users\\USERNAME\\AppData\\Local\\SMBDriveMapper\\AutoMount-SMB-Drive-v3.ps1",
+  "InstalledScriptPath": "C:\\Users\\USERNAME\\AppData\\Local\\SMBDriveMapper\\AutoMount-SMB-Drive.ps1",
   "RemotePath": "\\\\10.31.1.142\\12TB"
 }
 ```
@@ -245,7 +249,7 @@ Missing credential entries should not be treated as fatal errors.
 The main installer should be:
 
 ```text
-Install-SMB-Drive-v3.ps1
+Install-SMB-Drive.ps1
 ```
 
 It should perform these steps.
@@ -255,7 +259,7 @@ It should perform these steps.
 Display:
 
 ```text
-=== SMB Drive Mapper V3 Installer ===
+=== SMB Drive Mapper Installer ===
 ```
 
 Show what the installer does:
@@ -343,13 +347,13 @@ New-Item -ItemType Directory -Path $InstallDir -Force
 Copy the automount helper into the install directory:
 
 ```text
-%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive-v3.ps1
+%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive.ps1
 ```
 
 If the installer and automount script are in the same repo folder, the installer can locate it with:
 
 ```powershell
-$SourceAutoMount = Join-Path $PSScriptRoot "AutoMount-SMB-Drive-v3.ps1"
+$SourceAutoMount = Join-Path $PSScriptRoot "AutoMount-SMB-Drive.ps1"
 ```
 
 Then copy:
@@ -448,16 +452,10 @@ net use \\server\share /delete /y
 The installer should mount the drive immediately using saved credentials:
 
 ```powershell
-net use Z: \\server\share /persistent:yes
-```
-
-or:
-
-```powershell
 net use Z: \\server\share /persistent:no
 ```
 
-depending on the selected setting.
+The scheduled task handles remounting. The installer should not rely on Windows' remembered-drive feature because stale reconnect state is unreliable when the network is delayed.
 
 Since credentials were already saved with `cmdkey`, the installer should not need to pass username/password to `net use`.
 
@@ -507,13 +505,13 @@ powershell.exe
 With arguments:
 
 ```text
--NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "<installed automount script>" -Server "<server>" -ShareName "<share>" -DriveLetter "<drive>" -Port 445 -MaxSeconds 180 -IntervalSeconds 2 -Persistent -Silent
+-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "<installed automount script>" -ConfigPath "<config path>" -Silent
 ```
 
 Example:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\Malac\AppData\Local\SMBDriveMapper\AutoMount-SMB-Drive-v3.ps1" -Server "10.31.1.142" -ShareName "12TB" -DriveLetter "Z" -Port 445 -MaxSeconds 180 -IntervalSeconds 2 -Persistent -Silent
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\USERNAME\AppData\Local\SMBDriveMapper\AutoMount-SMB-Drive.ps1" -ConfigPath "C:\Users\USERNAME\AppData\Local\SMBDriveMapper\config.json" -Silent
 ```
 
 The scheduled task should use:
@@ -566,7 +564,7 @@ Press any key to exit...
 The automount script should be:
 
 ```text
-AutoMount-SMB-Drive-v3.ps1
+AutoMount-SMB-Drive.ps1
 ```
 
 This is the script used by Task Scheduler.
@@ -583,7 +581,6 @@ param(
     [int]$Port = 445,
     [int]$MaxSeconds = 180,
     [int]$IntervalSeconds = 2,
-    [switch]$Persistent,
     [switch]$Silent
 )
 ```
@@ -660,12 +657,6 @@ net use Z: /delete /y
 Then map:
 
 ```powershell
-net use Z: \\server\share /persistent:yes
-```
-
-or:
-
-```powershell
 net use Z: \\server\share /persistent:no
 ```
 
@@ -691,7 +682,7 @@ Task Scheduler should never show it as running forever.
 The uninstaller should be:
 
 ```text
-Uninstall-SMB-Drive-v3.ps1
+Uninstall-SMB-Drive.ps1
 ```
 
 The uninstaller removes everything created by the installer.
@@ -701,7 +692,7 @@ The uninstaller removes everything created by the installer.
 Display:
 
 ```text
-=== SMB Drive Mapper V3 Uninstaller ===
+=== SMB Drive Mapper Uninstaller ===
 ```
 
 Show current mappings:
@@ -823,7 +814,7 @@ Missing targets should not be fatal.
 Remove:
 
 ```text
-%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive-v3.ps1
+%LOCALAPPDATA%\SMBDriveMapper\AutoMount-SMB-Drive.ps1
 %LOCALAPPDATA%\SMBDriveMapper\config.json
 ```
 
@@ -1272,7 +1263,7 @@ Port: 445
 Drive letter: auto-pick, usually Z:
 MaxSeconds: 180
 IntervalSeconds: 2
-Persistent: yes
+Persistent: no
 Task trigger: At user logon
 Task execution limit: 5 minutes
 Multiple instances: IgnoreNew
@@ -1300,19 +1291,12 @@ IntervalSeconds: 2
 
 The project is mostly working, but the final implementation should clean up these points:
 
-1. Merge the current working manual mount behavior into `Install-SMB-Drive-v3.ps1`.
-2. Ensure the installer copies the automount script into `%LOCALAPPDATA%\SMBDriveMapper`.
-3. Ensure the installer writes `config.json`.
-4. Ensure the installer creates/replaces the scheduled task.
-5. Ensure the automount script has no mandatory parameters and no prompts.
-6. Ensure the automount script logs to `%LOCALAPPDATA%\SMBDriveMapper\automount.log`.
-7. Ensure the uninstaller reads `config.json` when available.
-8. Ensure the uninstaller removes the scheduled task.
-9. Ensure the uninstaller removes installed helper scripts/config.
-10. Ensure all scripts redact passwords from command output and logs.
-11. Ensure all visible scripts pause at the end.
-12. Ensure hidden/scheduled scripts never pause.
-13. Test full install, reboot/logon automount, and uninstall from a fresh state.
+1. Perform syntax/static validation on all release scripts.
+2. Test full install from a fresh state on a Windows machine with access to a real SMB share.
+3. Test reboot/logon automount with a delayed network path such as Tailscale.
+4. Test wrong-password behavior and confirm no password appears in logs.
+5. Test uninstall from config-backed and prompt-only flows.
+6. After the fresh-machine validation passes, tag the first release as `v1.0.0`.
 
 ---
 
@@ -1325,7 +1309,7 @@ The project is complete when this works:
 Run:
 
 ```powershell
-.\Install-SMB-Drive-v3.ps1
+.\Install-SMB-Drive.ps1
 ```
 
 Result:
@@ -1334,7 +1318,7 @@ Result:
 Credential saved
 Drive mapped
 Read/write test passed
-AutoMount-SMB-Drive-v3.ps1 installed
+AutoMount-SMB-Drive.ps1 installed
 Scheduled task created
 Config saved
 ```
@@ -1371,7 +1355,7 @@ Log explains failure
 Run:
 
 ```powershell
-.\Uninstall-SMB-Drive-v3.ps1
+.\Uninstall-SMB-Drive.ps1
 ```
 
 Result:

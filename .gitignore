@@ -1,0 +1,8 @@
+# Local logs and generated smoke-test output
+*.log
+automount-smoke-config.json
+
+# Historical prototype scripts kept locally but not part of the release surface
+Mount-SMB-Drive*.ps1
+
+Patch.md

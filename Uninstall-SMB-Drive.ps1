@@ -1,9 +1,14 @@
-# Uninstall-SMB-Drive-v3.ps1
-# Portable Windows SMB mapped-drive uninstaller.
-# Designed to pair with Mount-SMB-Drive.ps1 / v3-style portable mapper.
-# Run in normal PowerShell, not Administrator.
+# Uninstall-SMB-Drive.ps1
+# Interactive uninstaller for SMB Drive Mapper.
+# Run in normal PowerShell as the same Windows user that installed the mapper.
 
 $ErrorActionPreference = "Continue"
+
+$ProjectName = "SMBDriveMapper"
+$ProjectVersion = "0.1.0"
+$InstallDir = Join-Path $env:LOCALAPPDATA $ProjectName
+$ConfigPath = Join-Path $InstallDir "config.json"
+$UninstallLogPath = Join-Path $InstallDir "uninstall.log"
 
 function Pause-And-Exit {
     param([int]$Code = 0)
@@ -17,6 +22,18 @@ function Pause-And-Exit {
     }
 
     exit $Code
+}
+
+function Write-Log {
+    param([string]$Message)
+
+    if (-not (Test-Path $InstallDir)) {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }
+
+    $Line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Message"
+    Add-Content -Path $UninstallLogPath -Value $Line
+    Write-Host $Message
 }
 
 trap {
@@ -72,11 +89,9 @@ function Normalize-DriveLetter {
     }
 
     $Drive = $Drive.Trim().ToUpper()
-
     if ($Drive -match "^[A-Z]$") {
         return "$Drive`:"
     }
-
     if ($Drive -match "^[A-Z]:$") {
         return $Drive
     }
@@ -92,8 +107,6 @@ function Normalize-RemotePath {
     }
 
     $RemotePath = $RemotePath.Trim()
-
-    # Remove trailing slash/backslash except for \\server\share root format.
     while ($RemotePath.EndsWith("\") -and $RemotePath.Split("\").Count -gt 4) {
         $RemotePath = $RemotePath.TrimEnd("\")
     }
@@ -137,7 +150,6 @@ function Get-RemotePath-FromNetUse {
     }
 
     $Output = cmd /c "net use" 2>$null
-
     foreach ($Line in $Output) {
         if ($Line -match "\s$([regex]::Escape($Drive))\s+(\S+)") {
             return $Matches[1]
@@ -197,7 +209,7 @@ function Invoke-NetUseDelete {
         return
     }
 
-    Write-Host "Deleting net use target: $Target"
+    Write-Log "Deleting net use target: $Target"
     cmd /c "net use $Target /delete /y 2>nul"
 }
 
@@ -208,47 +220,71 @@ function Delete-CredentialTarget {
         return
     }
 
-    Write-Host "Deleting credential target: $Target"
+    Write-Log "Deleting credential target: $Target"
     cmdkey /delete:$Target 2>$null
 }
 
+function Load-Config {
+    if (-not (Test-Path $ConfigPath)) {
+        return $null
+    }
+
+    try {
+        return Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
+    } catch {
+        Write-Log "Could not parse config: $($_.Exception.Message)"
+        return $null
+    }
+}
+
 Write-Host ""
-Write-Host "=== SMB Drive Uninstaller V3 ===" -ForegroundColor Cyan
-Write-Host "Removes a mapped SMB drive, reconnect/automount entry, SMB session, and saved credentials."
+Write-Host "=== SMB Drive Mapper Uninstaller $ProjectVersion ===" -ForegroundColor Cyan
+Write-Host "Removes a mapped SMB drive, reconnect/automount entry, SMB session, saved credentials, and installed helper files."
 Write-Host ""
+
+$Config = Load-Config
+
+$DefaultDrive = ""
+$DefaultRemotePath = ""
+$DefaultServer = ""
+$DefaultTaskName = ""
+
+if ($null -ne $Config) {
+    $DefaultDrive = Normalize-DriveLetter ([string]$Config.DriveLetter)
+    $DefaultRemotePath = Normalize-RemotePath ([string]$Config.RemotePath)
+    $DefaultServer = [string]$Config.Server
+    $DefaultTaskName = [string]$Config.TaskName
+
+    Write-Host "Detected config:" -ForegroundColor Yellow
+    Write-Host "  Drive:       $DefaultDrive"
+    Write-Host "  Remote path: $DefaultRemotePath"
+    Write-Host "  Server:      $DefaultServer"
+    Write-Host "  Task:        $DefaultTaskName"
+    Write-Host "  Config:      $ConfigPath"
+    Write-Host ""
+}
 
 Write-Host "Current net use mappings:" -ForegroundColor Yellow
 cmd /c "net use"
 Write-Host ""
 
-Write-Host "Current SMB mappings:" -ForegroundColor Yellow
-try {
-    Get-SmbMapping | Format-Table -AutoSize
-} catch {
-    Write-Host "Get-SmbMapping unavailable or no SMB mappings visible."
-}
-Write-Host ""
-
-$DriveInput = Read-WithDefault "Drive letter to remove, example Z or Z:, blank if unknown" ""
+$DriveInput = Read-WithDefault "Drive letter to remove, example Z or Z:, blank if unknown" $DefaultDrive
 $Drive = Normalize-DriveLetter $DriveInput
-
 if ($null -eq $Drive) {
     Write-Host ""
     Write-Host "FAILED: Invalid drive letter: $DriveInput" -ForegroundColor Red
     Pause-And-Exit 1
 }
 
-$RemotePathInput = Read-WithDefault "Remote SMB path, optional, example \\10.31.1.142\12TB" ""
+$RemotePathInput = Read-WithDefault "Remote SMB path, optional, example \\server\share" $DefaultRemotePath
 $RemotePath = Normalize-RemotePath $RemotePathInput
 
 if (-not [string]::IsNullOrWhiteSpace($Drive) -and [string]::IsNullOrWhiteSpace($RemotePath)) {
     $RemotePath = Get-RemotePath-FromNetUse $Drive
 }
-
 if (-not [string]::IsNullOrWhiteSpace($Drive) -and [string]::IsNullOrWhiteSpace($RemotePath)) {
     $RemotePath = Get-RemotePath-FromSmbMapping $Drive
 }
-
 if (-not [string]::IsNullOrWhiteSpace($Drive) -and [string]::IsNullOrWhiteSpace($RemotePath)) {
     $RemotePath = Get-RemotePath-FromRegistry $Drive
 }
@@ -257,79 +293,82 @@ $Server = Get-Server-FromRemotePath $RemotePath
 $ShareName = Get-ShareName-FromRemotePath $RemotePath
 
 if ([string]::IsNullOrWhiteSpace($Server)) {
-    $Server = Read-WithDefault "Server/IP/hostname for credential removal, optional" ""
+    $Server = Read-WithDefault "Server/IP/hostname for credential removal, optional" $DefaultServer
 }
 
+$TaskName = Read-WithDefault "Scheduled task name, blank if unknown" $DefaultTaskName
+$RemoveTask = Read-YesNo "Remove scheduled task" $true
 $RemoveCredential = Read-YesNo "Remove saved credentials for this server" $true
-$RemovePersistentRegistry = Read-YesNo "Remove persistent reconnect/automount entry" $true
+$RemovePersistentRegistry = Read-YesNo "Remove persistent reconnect registry entry" $true
+$RemoveInstalledFiles = Read-YesNo "Remove installed helper files and config" $true
+$RemoveLogs = Read-YesNo "Remove logs too" $false
 $RestartExplorer = Read-YesNo "Restart Explorer to clear stale drive icons" $true
-$SetFuturePersistentNo = Read-YesNo "Set future net use mappings to NOT persist by default" $false
 
 Write-Host ""
 Write-Host "Removal plan:" -ForegroundColor Cyan
-Write-Host "  Drive:                         $Drive"
-Write-Host "  Remote path:                   $RemotePath"
-Write-Host "  Server/IP/hostname:            $Server"
-Write-Host "  Share name:                    $ShareName"
-Write-Host "  Remove credentials:            $RemoveCredential"
-Write-Host "  Remove reconnect/automount:    $RemovePersistentRegistry"
-Write-Host "  Restart Explorer:              $RestartExplorer"
-Write-Host "  Future mappings persistent=no: $SetFuturePersistentNo"
+Write-Host "  Drive:                      $Drive"
+Write-Host "  Remote path:                $RemotePath"
+Write-Host "  Server/IP/hostname:         $Server"
+Write-Host "  Share name:                 $ShareName"
+Write-Host "  Task:                       $TaskName"
+Write-Host "  Remove task:                $RemoveTask"
+Write-Host "  Remove credentials:         $RemoveCredential"
+Write-Host "  Remove reconnect registry:  $RemovePersistentRegistry"
+Write-Host "  Remove installed files:     $RemoveInstalledFiles"
+Write-Host "  Remove logs:                $RemoveLogs"
+Write-Host "  Restart Explorer:           $RestartExplorer"
 Write-Host ""
 
 $Confirm = Read-WithDefault "Proceed? Type YES to remove" "NO"
-
 if ($Confirm -ne "YES") {
     Write-Host "Cancelled. Nothing removed." -ForegroundColor Yellow
     Pause-And-Exit 0
 }
 
+if ($RemoveTask -and -not [string]::IsNullOrWhiteSpace($TaskName)) {
+    Write-Log "Removing scheduled task: $TaskName"
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+
 Write-Host ""
 Write-Host "=== Removing mapped drive/session ===" -ForegroundColor Cyan
-
 if (-not [string]::IsNullOrWhiteSpace($Drive)) {
     Invoke-NetUseDelete $Drive
 }
-
 if (-not [string]::IsNullOrWhiteSpace($RemotePath)) {
     Invoke-NetUseDelete $RemotePath
 }
 
-Write-Host ""
-Write-Host "Removing SMB mapping through PowerShell if present..."
+Write-Log "Removing SMB mapping through PowerShell if present."
 try {
     $Mappings = Get-SmbMapping -ErrorAction SilentlyContinue
-
     foreach ($Mapping in $Mappings) {
         $MatchDrive = (-not [string]::IsNullOrWhiteSpace($Drive) -and $Mapping.LocalPath -eq $Drive)
         $MatchRemote = (-not [string]::IsNullOrWhiteSpace($RemotePath) -and $Mapping.RemotePath -eq $RemotePath)
 
         if ($MatchDrive -or $MatchRemote) {
-            Write-Host "Removing SMB mapping: $($Mapping.LocalPath) -> $($Mapping.RemotePath)"
+            Write-Log "Removing SMB mapping: $($Mapping.LocalPath) -> $($Mapping.RemotePath)"
             Remove-SmbMapping -LocalPath $Mapping.LocalPath -Force -UpdateProfile -ErrorAction SilentlyContinue
         }
     }
 } catch {
-    Write-Host "Get-SmbMapping/Remove-SmbMapping unavailable or not needed." -ForegroundColor Yellow
+    Write-Log "Get-SmbMapping/Remove-SmbMapping unavailable or not needed."
 }
 
 if ($RemovePersistentRegistry -and -not [string]::IsNullOrWhiteSpace($Drive)) {
-    Write-Host ""
-    Write-Host "Removing persistent reconnect registry entry..."
     $Letter = $Drive.Substring(0,1)
     $RegPath = "HKCU:\Network\$Letter"
 
     if (Test-Path $RegPath) {
-        Write-Host "Removing $RegPath"
+        Write-Log "Removing persistent registry entry: $RegPath"
         Remove-Item $RegPath -Recurse -Force -ErrorAction SilentlyContinue
     } else {
-        Write-Host "No persistent registry entry found for $Drive"
+        Write-Log "No persistent registry entry found for $Drive."
     }
 }
 
 if ($RemoveCredential -and -not [string]::IsNullOrWhiteSpace($Server)) {
-    Write-Host ""
-    Write-Host "Removing saved credentials for $Server..."
+    Write-Log "Removing saved credentials for $Server."
 
     Delete-CredentialTarget $Server
     Delete-CredentialTarget "MicrosoftAccount\$Server"
@@ -342,20 +381,26 @@ if ($RemoveCredential -and -not [string]::IsNullOrWhiteSpace($Server)) {
     }
 }
 
-if ($SetFuturePersistentNo) {
-    Write-Host ""
-    Write-Host "Setting future net use mappings to NOT persist by default..."
-    cmd /c "net use /persistent:no"
-}
-
 if ($RestartExplorer) {
-    Write-Host ""
-    Write-Host "Restarting Explorer so stale drive icons disappear..."
+    Write-Log "Restarting Explorer so stale drive icons disappear."
     try {
         Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
         Start-Process explorer.exe
     } catch {
-        Write-Host "Explorer restart warning: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Log "Explorer restart warning: $($_.Exception.Message)"
+    }
+}
+
+if ($RemoveInstalledFiles) {
+    if ($RemoveLogs) {
+        Write-Log "Removing install directory: $InstallDir"
+        if (Test-Path $InstallDir) {
+            Remove-Item $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        Write-Log "Removing installed helper script and config while keeping logs."
+        Remove-Item (Join-Path $InstallDir "AutoMount-SMB-Drive.ps1") -Force -ErrorAction SilentlyContinue
+        Remove-Item $ConfigPath -Force -ErrorAction SilentlyContinue
     }
 }
 
